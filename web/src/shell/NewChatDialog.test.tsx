@@ -1205,6 +1205,71 @@ describe("NewChatLandingScreen", () => {
     expect(screen.queryByTestId("new-chat-landing-worktree-option")).toBeNull();
   });
 
+  it("generates a unique worktree branch name and defaults the base to the repo branch", async () => {
+    // The worktrees list carries the repo's current branch on the is_main
+    // entry; base-branch autofill reads it. No linked worktrees here — the
+    // combobox stays empty and we're purely creating a new worktree.
+    useHostWorktreesMock.mockReturnValue({
+      data: [{ path: "/Users/corey/repo", branch: "develop", is_main: true, detached: false }],
+    } as unknown as ReturnType<typeof useHostWorktrees>);
+    authenticatedFetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: "conv_new" }),
+    } as unknown as Response);
+    renderLanding();
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-workspace-chip").textContent).toContain("repo"),
+    );
+
+    fireEvent.click(screen.getByTestId("new-chat-landing-branch-chip"));
+    // Clicking the generate button fills a "worktree-<hex>" name.
+    fireEvent.mouseDown(screen.getByTestId("new-chat-landing-branch-generate"));
+    const branchInput = screen.getByTestId("new-chat-landing-branch-input") as HTMLInputElement;
+    expect(branchInput.value).toMatch(/^worktree-[0-9a-f]{8}$/);
+
+    // Naming a (new) branch reveals the base-branch input, pre-seeded with the
+    // repo's current branch ("develop" from the is_main worktree).
+    const baseInput = (await screen.findByTestId(
+      "new-chat-landing-base-branch-input",
+    )) as HTMLInputElement;
+    await waitFor(() => expect(baseInput.value).toBe("develop"));
+
+    fireEvent.change(screen.getByTestId("new-chat-landing-input"), {
+      target: { value: "spin up a scratch worktree" },
+    });
+    fireEvent.submit(screen.getByTestId("new-chat-landing-composer"));
+
+    await waitFor(() => expect(authenticatedFetchMock).toHaveBeenCalledTimes(1));
+    const [, init] = authenticatedFetchMock.mock.calls[0];
+    const body = JSON.parse((init as RequestInit).body as string) as {
+      git?: { branch_name: string; base_branch?: string };
+    };
+    expect(body.git?.branch_name).toMatch(/^worktree-[0-9a-f]{8}$/);
+    expect(body.git?.base_branch).toBe("develop");
+  });
+
+  it("lets the user override the auto-filled base branch", async () => {
+    useHostWorktreesMock.mockReturnValue({
+      data: [{ path: "/Users/corey/repo", branch: "develop", is_main: true, detached: false }],
+    } as unknown as ReturnType<typeof useHostWorktrees>);
+    renderLanding();
+    await waitFor(() =>
+      expect(screen.getByTestId("new-chat-landing-workspace-chip").textContent).toContain("repo"),
+    );
+
+    fireEvent.click(screen.getByTestId("new-chat-landing-branch-chip"));
+    fireEvent.change(screen.getByTestId("new-chat-landing-branch-input"), {
+      target: { value: "feature/z" },
+    });
+    const baseInput = (await screen.findByTestId(
+      "new-chat-landing-base-branch-input",
+    )) as HTMLInputElement;
+    await waitFor(() => expect(baseInput.value).toBe("develop"));
+    // A manual edit is respected — the autofill effect only seeds an empty field.
+    fireEvent.change(baseInput, { target: { value: "release/1.2" } });
+    expect(baseInput.value).toBe("release/1.2");
+  });
+
   it("shows no conflict banner when no live session shares the directory", async () => {
     // Default setup: no other directory sessions → nothing to warn about.
     renderLanding();
